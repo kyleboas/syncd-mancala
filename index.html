@@ -10,66 +10,111 @@
 <main class="app">
   <header class="topbar"><div class="brand">Mancala<span class="meta" id="meta"></span></div><div class="seats" id="seats"></div></header>
   <div class="status" id="status">Loading…</div>
-  <div class="board board-tray" id="board"></div>
-  <div class="hint">Pick one of your pits to sow its seeds one by one to the right. End in your store: go again. End in an empty pit of yours: take it and the seeds across. Most seeds when a side is empty wins.</div>
+  <div class="board board-tray is-wood" id="board"></div>
+  <div class="hint">Pick one of your pits and drop its marbles one by one to the right, one in your store as you pass it. Land on a pit with marbles: pick them all up and keep going. Land on an empty pit: your turn ends. Land in your store: go again. Most marbles in your store when a side is empty wins.</div>
 </main>
 <script src="syncd-game.js"></script>
+<script src="motion.js"></script>
 <script src="table.js"></script>
 <script>
-// Mancala with the common six-pit rules: 6 pits and 4 seeds each. Pits 0-5 and store 6 are South's, 7-12 and store 13 are North's.
+// Mancala with relay sowing: 6 pits and 4 marbles each. Pits 0-5 and store 6 are South's, 7-12 and store 13 are North's.
 var NAMES = ['South', 'North'], p, turn, res, last, again;
+// The board as drawn while a move plays out one marble at a time: frames of { p, at, hand }. Only the drawing
+// waits; the game itself has already moved on, so every screen stays in step.
+var anim = null, timer = null, still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+function animate(frames) {
+  clearTimeout(timer);
+  anim = still ? null : { frames: frames, k: 0 };
+  var wait = Math.max(70, Math.min(260, 7000 / frames.length));
+  (function tick() {
+    timer = setTimeout(function () {
+      if (!anim) return;
+      if (++anim.k >= anim.frames.length) anim = null;
+      Table.redraw();
+      if (anim) tick();
+    }, wait);
+  })();
+}
 function store(s) { return s === 0 ? 6 : 13; }
 function side(s) { var a = []; for (var i = 0; i < 6; i++) a.push(s * 7 + i); return a; }
 function sum(s) { return side(s).reduce(function (n, i) { return n + p[i]; }, 0); }
 Table.start({
+  motion: { win: true }, // confetti on a win (motion.js); this board animates itself
   names: NAMES, tones: ['yellow', 'blue'],
-  reset: function () { p = []; for (var i = 0; i < 14; i++) p.push(i === 6 || i === 13 ? 0 : 4); turn = 0; res = null; last = null; again = false; },
+  reset: function () { anim = null; clearTimeout(timer); p = []; for (var i = 0; i < 14; i++) p.push(i === 6 || i === 13 ? 0 : 4); turn = 0; res = null; last = null; again = false; },
   turn: function () { return turn; },
   result: function () { return res; },
-  note: function () { return again ? 'Go again' : ''; },
+  note: function () { return anim ? 'Marbles in hand: ' + anim.frames[anim.k].hand : again ? 'Go again' : ''; },
   play: function (seat, k) {
     if (k !== (k | 0) || k < 0 || k > 5) return false;
     var i = seat * 7 + k, n = p[i];
     if (!n) return false;
-    p[i] = 0;
-    while (n) { i = (i + 1) % 14; if (i === store(1 - seat)) continue; p[i]++; n--; }
-    last = i;
-    var across = 12 - i;
-    if (i !== store(seat) && Math.floor(i / 7) === seat && p[i] === 1 && p[across] > 0) {
-      p[store(seat)] += p[across] + 1; p[i] = 0; p[across] = 0;
+    // Relay sowing: drop one marble per pit (and in your own store, never the other's). If the last one lands in a
+    // pit that already had marbles, pick them all up and keep going; stop on an empty pit or in your store. Every lap
+    // passes your store, so marbles leave play each lap and the turn always ends.
+    var frames = [];
+    function frame() { frames.push({ p: p.slice(), at: i, hand: n }); }
+    p[i] = 0; frame();
+    for (;;) {
+      while (n) { i = (i + 1) % 14; if (i === store(1 - seat)) continue; p[i]++; n--; frame(); }
+      if (i === store(seat) || p[i] === 1) break;
+      n = p[i]; p[i] = 0; frame();
     }
+    last = i;
     again = i === store(seat);
     if (!sum(0) || !sum(1)) {
       [0, 1].forEach(function (s) { side(s).forEach(function (j) { p[store(s)] += p[j]; p[j] = 0; }); });
       var a = p[6], b = p[13];
       res = a === b ? { draw: true } : { winner: a > b ? 0 : 1 };
+      frame();
     } else if (!again) turn = 1 - turn;
+    animate(frames);
     return true;
   },
   draw: function (ctx) {
     // You see your own pits along the bottom; watchers see South's. Kit order: their store, their 6 pits (top row,
     // right to left), your store at the end, your 6 pits (bottom row, left to right).
     var me = ctx.flip ? 1 : 0, them = 1 - me, g = document.getElementById('board');
+    var f = anim && anim.frames[anim.k], q = f ? f.p : p, at = f ? f.at : last;
     g.innerHTML = '';
     function cell(i, cls, label) {
       var e = document.createElement('button');
-      e.className = cls + (last === i ? ' is-last' : '');
-      var n = document.createElement('span'); n.className = 'num'; n.textContent = p[i]; e.appendChild(n);
+      e.className = cls + (at === i ? ' is-last' : '');
+      // Draw the marbles (up to a cap so a full store still fits); the number underneath gives the exact count.
+      var m = document.createElement('span'); m.className = 'marbles' + (q[i] > 4 ? ' is-many' : '');
+      for (var j = 0; j < Math.min(q[i], label ? 30 : 12); j++) { var b = document.createElement('span'); b.className = 'marble marble-' + (j % 6); m.appendChild(b); }
+      if (anim && at === i && m.lastChild) m.lastChild.classList.add('is-new');
+      e.appendChild(m);
+      var n = document.createElement('span'); n.className = 'num'; n.textContent = q[i]; e.appendChild(n);
       if (label) { var s = document.createElement('span'); s.className = 'sub'; s.textContent = label; e.appendChild(s); }
-      e.setAttribute('aria-label', (label ? label + ' store' : 'pit') + ': ' + p[i]);
+      e.setAttribute('aria-label', (label ? label + ' store' : 'pit') + ': ' + q[i]);
       g.appendChild(e);
       return e;
     }
     function pit(s, k) {
       var e = cell(s * 7 + k, 'pit' + (ctx.inRoom && ctx.mine === s ? ' is-mine' : ''), '');
-      if (ctx.canMove && turn === s && p[s * 7 + k]) { e.classList.add('is-playable'); e.onclick = function () { ctx.send(k); }; }
+      if (ctx.canMove && !anim && turn === s && p[s * 7 + k]) { e.classList.add('is-playable'); e.onclick = function () { ctx.send(k); }; }
     }
     cell(store(them), 'store', NAMES[them]);
     for (var k = 0; k < 6; k++) pit(them, 5 - k);
     cell(store(me), 'store store-end', NAMES[me]);
     for (k = 0; k < 6; k++) pit(me, k);
-    document.getElementById('meta').textContent = 'South ' + p[6] + ' · North ' + p[13];
+    document.getElementById('meta').textContent = 'South ' + q[6] + ' · North ' + q[13];
   },
+});
+</script>
+<script src="help.js"></script>
+<script>
+Help.start({
+  id: 'mancala',
+  title: 'Mancala',
+  steps: [
+    { text: 'Your 6 pits are along the bottom, and your store is the big pit on the right. South goes first. Tap one of your pits: you pick up its marbles and drop them one at a time into the next pits, moving right. Drop one in your store as you pass it. If the last marble lands in your store, you go again.', play: [2], pace: 1600 },
+    { text: 'If your last marble lands in a pit that already has marbles, pick them all up and keep going. Your turn ends when your last marble lands in an empty pit.', setup: [2], play: [5], pace: 3600 },
+    { text: 'Now you try. Tap the pit whose last marble will land in your store. Tip: count the marbles, then count the steps to your store.', setup: [3, 3, 0], try: true, goal: [5], done: 'It landed in your store. Go again!' },
+    { text: 'The game ends when one player’s pits are all empty. The marbles still on the board go to the store on their side. Whoever has the most marbles in their store wins.' },
+    { text: 'Playing in a Syncd room? Tap Play South or Play North at the top to join the game. Everyone else watches. Playing alone? You play both sides.' },
+  ],
 });
 </script>
 </body>
